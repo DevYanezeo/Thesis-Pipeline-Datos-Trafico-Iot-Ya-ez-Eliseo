@@ -1,68 +1,173 @@
+/* Retro CRT — compacto, dock chrome */
+
 Screen {
-    background: #060e08;
-    color: #39d353;
+    background: #001100;
+    color: #24B324;
+    layout: vertical;
 }
 
-Header {
-    background: #0d1f12;
-    color: #56ff7a;
+TopBar {
+    dock: top;
+    height: 1;
+    width: 100%;
 }
 
-Footer {
-    background: #0d1f12;
-    color: #7ee787;
+RetroFooter {
+    dock: bottom;
+    height: 2;
+    width: 100%;
 }
 
-#title {
+#banner {
+    height: 1;
+    padding: 0 1;
+    margin: 0;
+}
+
+#form_scroll,
+VerticalScroll {
+    height: 1fr;
+    border: solid #0C3D0C;
+    background: #001100;
+    margin: 0 1;
+    padding: 0 1;
+}
+
+Label {
+    height: auto;
+    min-height: 2;
+    margin: 0 0 0 0;
+    padding: 0 1;
+    color: #24B324;
+}
+
+Label.field-caption {
+    border-bottom: solid #0C3D0C;
+    margin-bottom: 0;
+}
+
+RetroToggleRow {
+    height: auto;
+    min-height: 2;
+    padding: 0 1 1 1;
+}
+
+RetroChoiceList {
+    height: auto;
+    min-height: 3;
+    margin-bottom: 1;
+}
+
+RetroSubmitBar {
+    height: auto;
+    min-height: 4;
+    margin-top: 1;
+    padding: 0 1 1 1;
+    border-top: solid #177317;
+}
+
+Input {
+    /* Textual Input es ScrollView: height 1 oculta el texto */
+    height: 3;
+    min-height: 3;
+    width: 100%;
+    margin: 0 0 1 0;
+    padding: 0 2;
+    background: #002200;
+    color: #33FF33;
+    border: tall #177317;
+    scrollbar-size-horizontal: 0;
+}
+
+Input:focus {
+    border: tall #FFB000;
+    background-tint: #33FF33 6%;
+}
+
+Input > .input--cursor {
+    background: #FFB000;
+    color: #001100;
     text-style: bold;
-    color: #7fff9a;
-    padding: 1 0;
 }
 
-.menu-button {
-    margin: 1 2;
-    min-width: 40;
+Input > .input--placeholder,
+Input > .input--suggestion {
+    color: #177317;
+    text-style: dim;
 }
 
-.stage-pending {
-    color: #3d6650;
+Tooltip {
+    background: #001100;
+    border: solid #FFB000;
+    color: #33FF33;
+    padding: 1 2;
+    max-width: 72;
 }
 
-.stage-running {
-    color: #7fff9a;
-    text-style: bold;
+RetroMenuList {
+    height: auto;
+    max-height: 12;
+    padding: 0 1;
 }
 
-.stage-done {
-    color: #56d466;
+#jenkins_panel {
+    height: auto;
+    max-height: 9;
+    min-height: 7;
+    border: double #33FF33;
+    background: #001100;
+    padding: 0 1;
+    margin: 0 1;
 }
 
-.stage-error {
-    color: #ff6b6b;
-    text-style: bold;
+#pipeline_rail {
+    height: auto;
+    min-height: 6;
+    padding: 0;
 }
 
-.log-error {
-    color: #ff6b6b;
+#jenkins_title,
+#logs_title {
+    height: 1;
+    padding: 0;
+    margin: 0;
 }
 
-.log-warn {
-    color: #e3b341;
+#stage_detail {
+    display: none;
+    height: 0;
+    max-height: 0;
+    padding: 0;
+    border-top: solid #0C3D0C;
 }
 
-.log-info {
-    color: #a8e6b0;
+#log_view {
+    height: 1fr;
+    border: double #177317;
+    background: #001100;
+    margin: 0 1;
+}
+
+#search_input {
+    dock: bottom;
+    margin: 0 1;
+    height: 1;
+    border: double #FFB000;
 }
 
 #status_bar {
     height: 1;
-    background: #0d1f12;
+    background: #002200;
+    color: #177317;
     padding: 0 1;
+    margin: 0 1;
+    border-top: solid #0C3D0C;
 }
 
 #help_overlay {
-    border: round #39d353;
-    background: #0a1a0f;
+    border: double #FFB000;
+    background: #001100;
+    color: #24B324;
     padding: 1 2;
     width: 72;
     height: auto;

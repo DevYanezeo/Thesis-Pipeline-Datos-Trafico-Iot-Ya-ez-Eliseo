@@ -15,6 +15,7 @@ from pipeline.ui.logs import (
     filtered_lines,
     level_from_logging,
     parse_stage,
+    PREPROCESS_STAGES,
     RUN_STAGES,
 )
 
@@ -113,3 +114,88 @@ def test_stage_tracker_error():
     tr = StageTracker(RUN_STAGES)
     tr.observe(LogLine("label", UiLogLevel.ERROR, "[label] fail", "fail", now))
     assert tr.status("label") == "error"
+
+
+def test_stage_tracker_mark_complete_error_closes_stages():
+    now = datetime.now(timezone.utc)
+    tr = StageTracker(RUN_STAGES)
+    tr.observe(LogLine("extract", UiLogLevel.INFO, "[extract] ok", "ok", now))
+    tr.mark_complete(error_stage="extract")
+    assert tr.status("ingest") == "done"
+    assert tr.status("extract") == "error"
+    assert tr.status("label") == "done"
+
+
+def test_level_filter_labels():
+    from pipeline.ui.logs import level_filter_label
+
+    assert level_filter_label(0) == "ALL"
+    assert level_filter_label(1) == "ERR"
+    assert level_filter_label(2) == "ERR+WRN"
+
+
+def test_stage_tracker_mark_complete_success():
+    now = datetime.now(timezone.utc)
+    tr = StageTracker(RUN_STAGES)
+    tr.observe(LogLine("persist", UiLogLevel.INFO, "[persist] ok", "ok", now))
+    tr.mark_complete()
+    assert tr.finished_success()
+    assert all(tr.status(s) == "done" for s in RUN_STAGES)
+
+
+def test_stage_tracker_untagged_line_keeps_current_stage():
+    """Líneas sin prefijo [etapa] (bucket ``pipeline``) continúan la etapa en curso."""
+    now = datetime.now(timezone.utc)
+    tr = StageTracker(RUN_STAGES)
+    tr.observe(LogLine("pipeline", UiLogLevel.INFO, "heartbeat", "heartbeat", now))
+    assert tr.status("ingest") == "running"
+    assert tr.status("pipeline") == "pending"
+
+
+def test_stage_tracker_no_regress_after_later_stage():
+    now = datetime.now(timezone.utc)
+    order = PREPROCESS_STAGES
+    tr = StageTracker(order)
+    tr.observe(LogLine("validate", UiLogLevel.INFO, "[validate] ok", "ok", now))
+    tr.observe(LogLine("preprocess", UiLogLevel.INFO, "[preprocess] late", "late", now))
+    assert tr.status("validate") in ("running", "done")
+    assert tr.status("preprocess") != "running"
+
+
+def test_stage_tracker_elapsed_seconds():
+    tr = StageTracker(("ingest", "extract"))
+    t0 = tr._t0  # noqa: SLF001 — fixture de tiempo controlado
+    assert tr.elapsed_seconds("ingest", now=t0 + 2.0) == 2.0
+    assert not hasattr(tr, "stage_percent")  # sin porcentaje inventado
+    tr.mark_complete()
+    assert tr.status("ingest") == "done"
+
+
+def test_preprocess_stages_parse_tags():
+    for stage in ("preprocess", "split", "validate", "benchmark", "qa"):
+        assert parse_stage(f"[{stage}] log") == stage
+
+def test_untagged_lines_do_not_advance_to_last_stage():
+    """Regresión: una línea sin [etapa] marcaba Label/Persist como terminadas."""
+    import logging
+
+    from pipeline.ui.logs import RUN_STAGES, LogBuffer, StageTracker
+
+    buf = LogBuffer()
+    for msg in (
+        "[ingest] a",
+        "[extract] NFStream",
+        "Extracción NFStream: 19570 flujos",
+        "  -> 19570 flujos extraídos",
+        "[label] Correlación",
+        "  -> attack=1 benign=0",
+    ):
+        buf.push(levelno=logging.INFO, message=msg, raw="INFO " + msg)
+    tracker = StageTracker(RUN_STAGES)
+    for line in buf.lines:
+        tracker.observe(line)
+
+    st = tracker.statuses()
+    assert st["label"] == "running"
+    assert st["ingest"] == st["extract"] == "done"
+    assert st["persist"] == st["pipeline"] == "pending"

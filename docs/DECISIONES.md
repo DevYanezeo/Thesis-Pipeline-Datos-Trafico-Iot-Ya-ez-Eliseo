@@ -4,7 +4,7 @@ Cada decisión indica qué cambió, por qué y qué parte de la memoria queda de
 
 - Las líneas citadas corresponden a los `.tex` de `tesis_usach_Eliseo_Yañez/chapters/` al **11-12-2026**; pueden moverse al editar.
 - `[ ]` = falta corregir en la memoria. Marcar `[x]` al hacerlo.
-- A la fecha, los cambios de DEC-008 a DEC-013 **no tienen commit**.
+- Los cambios de DEC-008 a DEC-013 quedaron en commit el 13-12-2026.
 
 ## Resumen
 

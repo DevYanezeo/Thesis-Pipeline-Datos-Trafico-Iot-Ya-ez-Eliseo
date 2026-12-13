@@ -11,7 +11,7 @@ PrivacyMode = Literal["none", "pseudonymize", "anonymize"]
 _IP_COLUMNS = ("src_ip", "dst_ip", "source_ip", "target_ip")
 
 
-def _pseudonymize_ip(value: str) -> str:
+def pseudonymize_ip(value: str) -> str:
     if not value or pd.isna(value):
         return ""
     digest = hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:12]
@@ -43,7 +43,7 @@ def apply_privacy(df: pd.DataFrame, mode: PrivacyMode) -> pd.DataFrame:
 
     if mode == "pseudonymize":
         for col in present:
-            out[col] = out[col].astype(str).map(_pseudonymize_ip)
+            out[col] = out[col].astype(str).map(pseudonymize_ip)
         return out
 
     # anonymize: reemplazo consistente dentro del DataFrame

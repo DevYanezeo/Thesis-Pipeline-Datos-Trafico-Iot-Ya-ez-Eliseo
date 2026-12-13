@@ -9,7 +9,7 @@ Chequeos:
     2. Proporcion del split cercana a la solicitada.
     3. Distribucion de clases preservada entre train y test.
     4. Test sin columnas extra respecto a train (detecta re-fit del One-Hot/scaler en test).
-    5. Identificadores ausentes de las features (denylist anti-fuga respetada).
+    5. Identificadores y timestamps absolutos ausentes de las features (denylist respetada).
     6. Columna objetivo presente en ambos conjuntos.
 """
 from __future__ import annotations
@@ -19,7 +19,13 @@ from pathlib import Path
 
 import pandas as pd
 
-from pipeline.dataset_spec import ID_COLS, LABEL_COL
+from pipeline.dataset_spec import (
+    ID_COLS,
+    LABEL_COL,
+    META_COLS,
+    PIPELINE_COUNT_COLS,
+    is_absolute_time_col,
+)
 
 #: Tolerancias. El split por episodio mueve grupos enteros, por lo que ni la proporcion
 #: global ni la distribucion de clases pueden ser exactas (se sacrifica algo de balance a
@@ -50,6 +56,11 @@ def _leaks_identifier(feature: str) -> bool:
         if base == idc or base.startswith(f"{idc}_"):
             return True
     return False
+
+
+def _leaks_absolute_time(feature: str) -> bool:
+    """Timestamps absolutos (``*_first_seen_ms``/``*_last_seen_ms``) o columnas META."""
+    return is_absolute_time_col(feature) or _base_name(feature) in META_COLS
 
 
 def _class_proportions(series: pd.Series) -> dict[str, float]:
@@ -131,6 +142,32 @@ def validate_processed(
         "no_identifier_features",
         len(leaking) == 0,
         f"features que parecen identificadores: {leaking or 'ninguna'}",
+    ))
+
+    # 5b. Timestamps absolutos fuera de las features (fuga temporal).
+    time_leaks = sorted(c for c in _feature_columns(train_df) if _leaks_absolute_time(c))
+    checks.append(_check(
+        "no_absolute_time_features",
+        len(time_leaks) == 0,
+        f"features con tiempo absoluto: {time_leaks or 'ninguna'}",
+    ))
+
+    # 5d. El largo del flujo completo delata el futuro en datasets de horizonte.
+    counts = sorted(c for c in _feature_columns(train_df) if _base_name(c) in PIPELINE_COUNT_COLS)
+    checks.append(_check(
+        "no_pipeline_count_features",
+        not counts,
+        f"contadores del pipeline como feature: {counts or 'ninguno'}",
+    ))
+
+    # 5c. Con una sola clase no hay nada que distinguir ni que evaluar.
+    classes = sorted({
+        str(v) for df in (train_df, test_df) if LABEL_COL in df.columns for v in df[LABEL_COL].unique()
+    })
+    checks.append(_check(
+        "at_least_two_classes",
+        len(classes) >= 2,
+        f"clases presentes en el paquete: {classes or 'ninguna'}",
     ))
 
     # 6. Columna objetivo presente.

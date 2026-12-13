@@ -21,3 +21,7 @@ output/
 fixtures/**/*.pcap
 *.pcap
 *.pcapng
+
+# Bitácora de trabajo local (antes/después) y configuración de agentes
+.claude/
+docs/bitacora*

@@ -22,12 +22,13 @@ from pandas.api.types import is_numeric_dtype
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-SPEC_VERSION = "1.0"
+SPEC_VERSION = "1.1"
 
 #: Columna objetivo del ground truth (3 clases deterministas).
 LABEL_COL = "flow_label"
 
 #: Columnas derivadas de la etiqueta: solo sirven como target o trazabilidad, NUNCA como feature.
+#: ``event_kind`` y ``mitre_label`` ya no se generan; se listan por los Parquet anteriores.
 LABEL_DERIVED_COLS = frozenset({
     "flow_label",
     "event_kind",
@@ -38,6 +39,8 @@ LABEL_DERIVED_COLS = frozenset({
     "attack_subcategory",
     "mitre_ref",
     "event_tool",
+    "label_evidence",
+    "candidate_event_id",
 })
 
 #: Identificadores: permiten al modelo memorizar identidad -> fuga. Excluidos de X.
@@ -72,6 +75,23 @@ META_COLS = frozenset({
     "bidirectional_first_seen_ms",
     "bidirectional_last_seen_ms",
 })
+
+#: Contadores que agrega el pipeline. ``original_flow_packet_count`` es el largo del flujo
+#: completo (en un horizonte N es informacion del futuro) y ``used_packet_count`` repite
+#: ``bidirectional_packets``.
+PIPELINE_COUNT_COLS = frozenset({"original_flow_packet_count", "used_packet_count"})
+
+#: Sufijos de columnas con tiempo ABSOLUTO por sentido (``src2dst_first_seen_ms``...).
+#: Identifican la sesion/ventana de captura: un modelo puede separar clases solo por "cuando"
+#: ocurrio el flujo (fuga temporal). Se excluyen por patron, ademas de ``META_COLS``.
+ABSOLUTE_TIME_SUFFIXES = ("_first_seen_ms", "_last_seen_ms")
+
+
+def is_absolute_time_col(name: str) -> bool:
+    """True si la columna (o su nombre post-ColumnTransformer) es un timestamp absoluto."""
+    base = name.split("__", 1)[1] if name.startswith(("num__", "cat__")) else name
+    return base.endswith(ABSOLUTE_TIME_SUFFIXES)
+
 
 #: Categoricas de baja cardinalidad aptas para One-Hot.
 CATEGORICAL_COLS = (
@@ -124,7 +144,9 @@ NFSTREAM_NUMERICAL_REFERENCE = (
 CLASS_MODES = ("three-class", "attack-benign", "attack-vs-all")
 
 #: Columnas que nunca deben aparecer como feature (union de exclusiones no categoricas).
-EXCLUDED_FROM_FEATURES = ID_COLS | META_COLS | LABEL_DERIVED_COLS | HIGH_CARDINALITY_EXCLUDE
+EXCLUDED_FROM_FEATURES = (
+    ID_COLS | META_COLS | LABEL_DERIVED_COLS | HIGH_CARDINALITY_EXCLUDE | PIPELINE_COUNT_COLS
+)
 
 
 def resolve_feature_columns(df: pd.DataFrame) -> tuple[list[str], list[str]]:
@@ -139,6 +161,7 @@ def resolve_feature_columns(df: pd.DataFrame) -> tuple[list[str], list[str]]:
         c
         for c in df.columns
         if c not in EXCLUDED_FROM_FEATURES
+        and not is_absolute_time_col(c)
         and c not in categorical_set
         and is_numeric_dtype(df[c])
     ]
@@ -190,4 +213,5 @@ def spec_summary(numerical: Sequence[str], categorical: Sequence[str]) -> dict:
         "excluded_meta_cols": sorted(META_COLS),
         "excluded_label_derived_cols": sorted(LABEL_DERIVED_COLS),
         "excluded_high_cardinality_cols": sorted(HIGH_CARDINALITY_EXCLUDE),
+        "excluded_pipeline_count_cols": sorted(PIPELINE_COUNT_COLS),
     }

@@ -1,7 +1,11 @@
-"""Validación y lectura de artefactos de entrada (PCAP + metadatos JSON o CSV)."""
+"""Validación y lectura de artefactos de entrada (PCAP + metadatos JSON del orquestador).
+
+Contrato oficial: PCAP + JSON. No se acepta CSV como metadato de entrada.
+"""
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -9,6 +13,8 @@ from pathlib import Path
 import pandas as pd
 
 from pipeline.adapters.upstream_metadata_json import json_to_events_dataframe
+
+logger = logging.getLogger(__name__)
 
 REQUIRED_METADATA_COLUMNS = [
     "absolute_timestamp",
@@ -69,16 +75,6 @@ def _finalize_metadata_df(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def _read_metadata_csv(path: Path) -> pd.DataFrame:
-    df = pd.read_csv(
-        path,
-        comment="#",
-        encoding="utf-8",
-        dtype={"experiment_id": str, "run_id": str, "event_id": str, "scenario_id": str},
-    )
-    return _finalize_metadata_df(df)
-
-
 def _read_metadata_json(path: Path, pcap_path: Path) -> pd.DataFrame:
     payload = json.loads(path.read_text(encoding="utf-8"))
     df = json_to_events_dataframe(payload, pcap_path)
@@ -97,16 +93,13 @@ def ingest(pcap_path: str | Path, metadata_path: str | Path) -> IngestResult:
         raise ValueError(f"PCAP vacío: {pcap}")
 
     suffix = meta.suffix.lower()
-    if suffix == ".json":
-        df = _read_metadata_json(meta, pcap)
-        metadata_format = "json"
-    elif suffix == ".csv":
-        df = _read_metadata_csv(meta)
-        metadata_format = "csv"
-    else:
+    if suffix != ".json":
         raise ValueError(
-            f"Formato de metadatos no soportado: {suffix}. Use .json (contrato oficial) o .csv (auxiliar)."
+            f"Formato de metadatos no soportado: {suffix or '(sin extensión)'}. "
+            "El contrato oficial es PCAP + JSON del orquestador; no se acepta CSV."
         )
+    df = _read_metadata_json(meta, pcap)
+    metadata_format = "json"
 
     experiment_id = str(df["experiment_id"].iloc[0]) if "experiment_id" in df.columns else pcap.stem
     run_id = str(df["run_id"].iloc[0]) if "run_id" in df.columns else "run01"
@@ -118,6 +111,17 @@ def ingest(pcap_path: str | Path, metadata_path: str | Path) -> IngestResult:
     if "relative_timestamp_s" in df.columns and not df.empty:
         rel0 = float(df["relative_timestamp_s"].iloc[0])
         capture_started_at = df["_ts_parsed"].iloc[0] - timedelta(seconds=rel0)
+
+    kinds = df["event_kind"].value_counts().to_dict() if "event_kind" in df.columns else {}
+    logger.info(
+        "[ingest] eventos=%d formato=%s experiment=%s run=%s",
+        len(df),
+        metadata_format,
+        experiment_id,
+        run_id,
+    )
+    if kinds:
+        logger.info("[ingest] event_kind: %s", ", ".join(f"{k}={v}" for k, v in sorted(kinds.items())))
 
     return IngestResult(
         pcap_path=pcap,

@@ -14,7 +14,7 @@ El contrato oficial entre la capa de orquestación y el pipeline downstream es:
 
 > **PCAP + JSON de eventos del orquestador**
 
-El CSV puede existir como **representación auxiliar, temporal o exportable**, pero **no** como fuente primaria de trazabilidad.
+El pipeline **no acepta CSV como metadato de entrada**: `--metadata` exige el `.json` del orquestador. El único CSV que genera el pipeline es de salida (`flows_baseline.csv`), solo para comparar I/O contra Parquet.
 
 ---
 
@@ -24,7 +24,6 @@ El CSV puede existir como **representación auxiliar, temporal o exportable**, p
 |-----------|-----------|------------|-------------|
 | `capture.pcap` | Testbed / captura upstream | Pipeline (NFStream) | Sí |
 | `events.json` | Orquestador | Pipeline (ingesta + etiquetado) | Sí |
-| `events.csv` | Derivado (export interno) | Solo benchmark / depuración | No |
 
 ---
 

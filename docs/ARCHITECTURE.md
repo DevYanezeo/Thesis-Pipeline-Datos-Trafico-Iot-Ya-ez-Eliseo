@@ -32,11 +32,12 @@ PCAP + events.json
 
 | Módulo | Responsabilidad |
 |--------|-----------------|
-| `cli.py` / `__main__.py` | Interfaz de línea de comandos (`run`, `convert-metadata`, `preprocess-ml`) |
+| `cli.py` / `__main__.py` | Interfaz de línea de comandos (`run`, `preprocess-ml`, `ui`) |
 | `ingest.py` | Ingesta y validación del par PCAP+JSON |
 | `adapters/upstream_metadata_json.py` | Adaptador del contrato JSON upstream |
 | `extract.py` | Extracción NFStream (timeouts e `n_dissections` configurables) |
-| `early_packets.py` | Horizontes de primeros N paquetes (Scapy; no es extractor) |
+| `horizon.py` | Horizonte de primeros N paquetes: instantánea de todas las estadísticas con un plugin NFStream |
+| `early_packets.py` | Metadatos de la variante de flujo completo |
 | `label.py` | Etiquetado por solapamiento + coincidencia de IP |
 | `flow_ids.py` | Identificadores estables de flujo |
 | `traceability.py` | Métricas formales de calidad del *ground truth* |
@@ -66,6 +67,6 @@ La evaluación del producto se organiza por dimensiones de calidad del estándar
 ## Principios de diseño
 
 1. **Fail-fast:** sin NFStream o con contrato inválido, el proceso aborta con error explícito.
-2. **Contrato JSON oficial:** CSV solo auxiliar / *baseline* de I/O.
+2. **Contrato oficial PCAP + JSON:** no se acepta CSV como metadato de entrada (el CSV de salida es solo *baseline* de I/O).
 3. **Tres clases de etiquetado:** `attack` / `benign` / `background` (sin `unknown`).
 4. **Anti-fuga en handoff ML:** `fit` exclusivo en train; split preferente por episodio.

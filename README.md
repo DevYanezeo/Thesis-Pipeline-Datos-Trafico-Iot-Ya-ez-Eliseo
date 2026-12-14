@@ -32,8 +32,6 @@ Equivalente manual (con `/usr/bin/python3`, no el `python` de Cursor si está en
 /usr/bin/python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
-# opcional, horizontes N-paquetes:
-pip install -e ".[horizon]"
 ```
 
 ## Estructura
@@ -43,10 +41,11 @@ pipeline/           # Paquete instalable (CLI + módulos)
   ui/               # Consola TUI opcional (Textual)
 tests/              # Suite pytest (contrato, etiquetado, ML, CLI)
 fixtures/           # JSON de ejemplo (PCAPs locales, no versionados)
-sample_data/        # CSV auxiliar mínimo para tests
 docs/
   ARCHITECTURE.md         # Módulos, flujo y criterios ISO/IEC 25010
   CONTRATO-INTEGRACION.md # Contrato PCAP + JSON upstream
+  DECISIONES.md           # Decisiones, fechas y efecto en la memoria
+  ETIQUETADO.md           # Regla de etiquetado y evidencia
   GUIA-PRUEBAS-ML.md      # Handoff preprocess-ml / validate_ml
 scripts/            # setup-venv, pipeline-ui.sh, jupyter-demo.sh, WSL, merge PCAP
 notebooks/          # pipeline_demo.ipynb (interfaz Jupyter)
@@ -66,7 +65,7 @@ Guía corta: [`docs/GUIA-INTERFACES.md`](docs/GUIA-INTERFACES.md).
 
 ## Consola interactiva (TUI)
 
-Misma lógica que la CLI, con panel de etapas, logs en vivo y filtros (nivel, búsqueda, solo una etapa), inspirado en el dashboard de logs de local-architecture:
+Misma lógica que la CLI, con **vista tipo Jenkins** (barra de progreso, etapas en cadena, contadores por etapa), logs en vivo y filtros (nivel, búsqueda, solo una etapa):
 
 ```bash
 bash scripts/setup-venv.sh   # incluye extra [ui]
@@ -84,7 +83,7 @@ python -m pipeline ui
 | `No module named 'pandas'` con `python -m pipeline` | No está en el venv; active o use `.venv/bin/python` |
 | El venv existe pero sin paquetes | `bash scripts/setup-venv.sh` recrea el venv si detecta Cursor como intérprete |
 
-Los comandos `run`, `preprocess-ml` y `convert-metadata` siguen disponibles sin Textual.
+Los comandos `run` y `preprocess-ml` siguen disponibles sin Textual.
 
 ## Uso rápido
 
@@ -134,10 +133,16 @@ Rutas por defecto en la celda de configuración (editables, o vía `PIPELINE_PCA
 | `manifest.json` | Parámetros y conteos de la corrida |
 | `traceability_report.json` | Calidad del *ground truth* (evento↔flujo) |
 | `io_metrics.json` | Compresión / *speedup* (con `--evaluate`) |
+| `dataset_profile.json` | Composición por clase, evidencia por evento, distribuciones y calidad de datos |
+| `report.html` | Vista legible de los JSON anteriores (resumen, alertas, tablas con filtro). Se genera en `run` y `preprocess-ml`; para corridas antiguas: `python -m pipeline report --dir <carpeta>`. En la TUI, tecla `r` |
+
+## Etiquetado y evidencia
+
+Cada flujo registra en `label_evidence` cuánto respalda su etiqueta. `--ip-match strict` etiqueta solo si aparecen el origen y destino declarados; `preprocess-ml --evidence verified` entrena solo con esas etiquetas. Regla y justificación: [`docs/ETIQUETADO.md`](docs/ETIQUETADO.md).
 
 ## Contrato de integración
 
-El contrato oficial es **PCAP + JSON de eventos**. El CSV no sustituye al JSON.
+El contrato oficial es **PCAP + JSON de eventos**. No se acepta CSV como metadato de entrada.
 
 Esquema mínimo y checklist: [`docs/CONTRATO-INTEGRACION.md`](docs/CONTRATO-INTEGRACION.md).
 

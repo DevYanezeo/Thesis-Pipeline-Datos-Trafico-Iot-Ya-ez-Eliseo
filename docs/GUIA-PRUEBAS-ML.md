@@ -92,7 +92,7 @@ preprocesamiento, vía `--classes`:
 ## 4. Columnas: esquema de features v1 (congelado)
 
 La lista viva y única está en [`pipeline/dataset_spec.py`](../pipeline/dataset_spec.py)
-(`SPEC_VERSION = "1.0"`). El preprocesamiento resuelve las columnas automáticamente:
+(`SPEC_VERSION = "1.1"`). El preprocesamiento resuelve las columnas automáticamente:
 
 ### Excluidas (identificadores / fuga)
 
@@ -104,10 +104,13 @@ de alta cardinalidad que identifican host/sesión (`requested_server_name`,
 
 ### Excluidas (derivadas de etiqueta / metadatos / tiempo absoluto)
 
-`event_kind`, `event_action`, `mitre_label`, `event_sublabel`, `attack_category`,
+`event_action`, `label_evidence`, `candidate_event_id`, `event_sublabel`, `attack_category`,
 `attack_subcategory`, `mitre_ref`, `event_tool`; `scenario_id`, `experiment_id`, `run_id`,
 `extraction_mode`, `packet_horizon_n`; timestamps absolutos (`bidirectional_first_seen_ms`,
 `bidirectional_last_seen_ms`) — estos últimos se usan para el split temporal, no como feature.
+
+`original_flow_packet_count` y `used_packet_count` también se excluyen: el primero revela el
+largo del flujo completo y el segundo repite `bidirectional_packets`.
 
 ### Features numéricas
 

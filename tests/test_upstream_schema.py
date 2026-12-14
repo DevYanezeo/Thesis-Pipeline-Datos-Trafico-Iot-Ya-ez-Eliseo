@@ -97,7 +97,7 @@ def test_label_flows_propagates_taxonomy():
     labeled = label_flows(flows, metadata, capture_started_at=event_ts)
     row = labeled.iloc[0]
     assert row["flow_label"] == "attack"
-    assert row["mitre_label"] == "dos_http"
+    assert row["event_action"] == "dos_http"
     assert row["attack_category"] == "Actions on Objectives"
     assert row["attack_subcategory"] == "denial_of_service"
     assert row["mitre_ref"] == "T1499.001"

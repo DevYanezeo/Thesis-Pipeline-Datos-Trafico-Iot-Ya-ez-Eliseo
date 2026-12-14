@@ -9,41 +9,7 @@ from pathlib import Path
 
 import pandas as pd
 
-CSV_VERSION = "1.0"
-CSV_DATE_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
-
-CSV_COLUMNS = [
-    "row_id",
-    "experiment_id",
-    "run_id",
-    "absolute_timestamp",
-    "relative_timestamp_s",
-    "event_kind",
-    "source_node",
-    "source_ip",
-    "source_mac",
-    "target_node",
-    "target_ip",
-    "target_mac",
-    "protocol",
-    "action",
-    "label",
-    "sublabel",
-    "category",
-    "subcategory",
-    "mitre_ref",
-    "mitre_technique",
-    "mitre_subtechnique",
-    "attack_intensity",
-    "benign_profile",
-    "tool",
-    "duration_s",
-    "notes",
-    "row_checksum",
-    "event_id",
-    "scenario_id",
-]
-
+TS_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 
 def _parse_started_at(value: str) -> datetime:
     dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -130,7 +96,7 @@ def _infer_run_id(pcap_path: Path | None, payload: dict) -> str:
 
 
 def _format_ts(dt: datetime) -> str:
-    return dt.astimezone(timezone.utc).strftime(CSV_DATE_FORMAT)
+    return dt.astimezone(timezone.utc).strftime(TS_FORMAT)
 
 
 def _parse_mitre_ref(value: str) -> tuple[str, str]:
@@ -278,49 +244,3 @@ def json_to_events_dataframe(
     df["experiment_id"] = df["experiment_id"].astype(str)
     df["run_id"] = df["run_id"].astype(str)
     return df
-
-
-def _header_lines(payload: dict, pcap_path: Path | None) -> list[str]:
-    started = payload.get("started_at", "")
-    pcap_name = pcap_path.name if pcap_path else ""
-    return [
-        "# SH-DATASET metadata export (auxiliar — contrato oficial: JSON)",
-        f"# csv_version: {CSV_VERSION}",
-        "# schema_version: 1.0",
-        f"# experiment_id: {payload.get('experiment_id', '')}",
-        f"# environment: {payload.get('environment', '')}",
-        f"# scenario_id: {payload.get('scenario_id', '')}",
-        f"# start_time: {started}",
-        f"# planned_duration_s: {payload.get('planned_duration_s', 0)}",
-        f"# pcap_file: {pcap_name}",
-        f"# orchestrator_version: {payload.get('orchestrator_version', '1.0.0')}",
-    ]
-
-
-def convert_upstream_json_to_csv(
-    json_path: str | Path,
-    pcap_path: str | Path,
-    output_path: str | Path,
-) -> Path:
-    """Exporta JSON upstream a CSV auxiliar compatible con ``pipeline.ingest``."""
-    json_file = Path(json_path)
-    pcap_file = Path(pcap_path)
-    out_file = Path(output_path)
-
-    if not json_file.exists():
-        raise FileNotFoundError(f"Metadatos JSON no encontrados: {json_file}")
-    if not pcap_file.exists():
-        raise FileNotFoundError(f"PCAP no encontrado: {pcap_file}")
-
-    payload = json.loads(json_file.read_text(encoding="utf-8"))
-    df = json_to_events_dataframe(payload, pcap_file)
-
-    lines = _header_lines(payload, pcap_file)
-    export_cols = [c for c in CSV_COLUMNS if c in df.columns]
-    lines.append(",".join(export_cols))
-    for _, row in df.iterrows():
-        lines.append(",".join(str(row[col]) for col in export_cols))
-
-    out_file.parent.mkdir(parents=True, exist_ok=True)
-    out_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return out_file

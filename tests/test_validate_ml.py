@@ -59,3 +59,46 @@ def test_group_overlap_detected():
     failed = {c["name"] for c in report["checks"] if not c["passed"]}
     assert "no_group_overlap" in failed
     assert report["passed"] is False
+
+
+def test_absolute_time_columns_never_become_features():
+    """Regresion: src2dst_first_seen_ms & co. daban fuga temporal (MCC=1.0 falso)."""
+    import pandas as pd
+
+    from pipeline.dataset_spec import is_absolute_time_col, resolve_feature_columns
+
+    df = make_flows(seed=8).copy()
+    for col in (
+        "src2dst_first_seen_ms", "src2dst_last_seen_ms",
+        "dst2src_first_seen_ms", "dst2src_last_seen_ms",
+    ):
+        df[col] = pd.Series(range(len(df)), dtype="float64") + 1.7e12
+
+    numerical, _ = resolve_feature_columns(df)
+
+    assert not [c for c in numerical if is_absolute_time_col(c)]
+    assert "bidirectional_first_seen_ms" not in numerical
+    assert is_absolute_time_col("num__src2dst_first_seen_ms")
+    assert not is_absolute_time_col("num__src2dst_duration_ms")
+
+
+def test_validator_flags_absolute_time_feature():
+    """El validador debe fallar si un timestamp absoluto llega a las features."""
+    result = _clean_result()
+    train = result.train_processed.copy()
+    test = result.test_processed.copy()
+    train["num__src2dst_first_seen_ms"] = 1.7e12
+    test["num__src2dst_first_seen_ms"] = 1.7e12
+
+    report = validate_processed(train, test, result.feature_manifest)
+
+    assert report["passed"] is False
+    failed = {c["name"] for c in report["checks"] if not c["passed"]}
+    assert "no_absolute_time_features" in failed
+
+
+def test_clean_pipeline_output_has_no_absolute_time_features():
+    result = _clean_result()
+    report = validate_processed(result.train_processed, result.test_processed, result.feature_manifest)
+    check = next(c for c in report["checks"] if c["name"] == "no_absolute_time_features")
+    assert check["passed"] is True

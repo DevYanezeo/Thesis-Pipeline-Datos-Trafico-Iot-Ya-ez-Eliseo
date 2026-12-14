@@ -11,10 +11,10 @@ from typing import Any
 import pandas as pd
 
 from pipeline.adapters.upstream_metadata_json import (
-    convert_upstream_json_to_csv,
     ordered_pcap_paths,
 )
-from pipeline.early_packets import apply_early_packet_stats, apply_full_flow_metadata
+from pipeline.dataset_profile import build_profile, file_sha256, software_versions
+from pipeline.early_packets import apply_full_flow_metadata
 from pipeline.evaluate import evaluate_io, metrics_to_dict
 from pipeline.extract import (
     DEFAULT_ACTIVE_TIMEOUT,
@@ -24,10 +24,14 @@ from pipeline.extract import (
     extract_flows_from_pcaps,
 )
 from pipeline.flow_ids import assign_flow_ids
+from pipeline.horizon import apply_horizon, drop_snapshots, horizon_violations
 from pipeline.ingest import ingest
-from pipeline.label import compute_labeling_stats, label_flows
+from pipeline.label import IP_MATCH_MODES, compute_labeling_stats, label_flows
 from pipeline.persist import write_outputs
+from pipeline.column_policy import apply_persist_column_selection
+from pipeline.nfstream_columns import nfstream_column_name_set
 from pipeline.privacy import PrivacyMode, apply_privacy
+from pipeline.report_html import build_report, try_build_report
 from pipeline.traceability import evaluate_traceability
 
 EXIT_OK = 0
@@ -36,7 +40,6 @@ EXIT_INGEST = 2
 EXIT_EXTRACT = 3
 EXIT_LABEL = 4
 EXIT_PERSIST = 5
-EXIT_CONVERT = 6
 EXIT_PREPROCESS = 7
 EXIT_VALIDATION = 8
 
@@ -87,8 +90,9 @@ def _extract_base_flows(
     idle_timeout: int = DEFAULT_IDLE_TIMEOUT,
     active_timeout: int = DEFAULT_ACTIVE_TIMEOUT,
     n_dissections: int = DEFAULT_N_DISSECTIONS,
+    horizons: tuple[int, ...] = (),
 ) -> Any:
-    """NFStream una sola vez; sin horizonte (full flow features)."""
+    """NFStream una sola vez: flujo completo y, si se piden, instantáneas por horizonte."""
     df = extract_flows(
         pcap,
         packet_horizon=None,
@@ -96,6 +100,7 @@ def _extract_base_flows(
         idle_timeout=idle_timeout,
         active_timeout=active_timeout,
         n_dissections=n_dissections,
+        horizons=horizons,
     )
     if df.empty:
         return df
@@ -112,12 +117,14 @@ def _scenario_id_for_flows(ingested, flows) -> str:
     return str(ingested.experiment_id)
 
 
-def _prepare_labeled(ingested, flows):
+def _prepare_labeled(ingested, flows, ip_match: str = "lenient"):
     scenario = _scenario_id_for_flows(ingested, flows)
     if "scenario_id" not in flows.columns or flows["scenario_id"].astype(str).eq("").all():
         flows = flows.copy()
         flows["scenario_id"] = scenario
-    labeled = label_flows(flows, ingested.metadata, ingested.capture_started_at)
+    labeled = label_flows(
+        flows, ingested.metadata, ingested.capture_started_at, ip_match=ip_match
+    )
     if "scenario_id" not in labeled.columns or labeled["scenario_id"].astype(str).eq("").all():
         labeled["scenario_id"] = scenario
     return labeled, compute_labeling_stats(labeled)
@@ -130,7 +137,6 @@ def _persist_variant(
     ingested,
     metadata,
     output,
-    pcap,
     packet_horizon,
     io_evaluate: bool,
     privacy_mode: PrivacyMode,
@@ -138,14 +144,26 @@ def _persist_variant(
     idle_timeout: int = DEFAULT_IDLE_TIMEOUT,
     active_timeout: int = DEFAULT_ACTIVE_TIMEOUT,
     n_dissections: int = DEFAULT_N_DISSECTIONS,
+    statistical_columns: list[str] | None = None,
 ) -> dict[str, Any]:
     if packet_horizon is None:
-        variant = apply_full_flow_metadata(labeled_full.copy())
+        variant = apply_full_flow_metadata(drop_snapshots(labeled_full))
     else:
-        variant = apply_early_packet_stats(labeled_full.copy(), pcap, packet_horizon)
+        variant = apply_horizon(labeled_full, packet_horizon)
 
     variant = apply_privacy(variant, privacy_mode)
+    if statistical_columns is not None:
+        variant = apply_persist_column_selection(
+            variant,
+            statistical_columns,
+            nfstream_column_names=nfstream_column_name_set(),
+        )
 
+    logger.info(
+        "[persist] escribiendo %s (%d flujos)",
+        "flows.parquet" if packet_horizon is None else f"flows_n{packet_horizon}.parquet",
+        len(variant),
+    )
     paths = write_outputs(
         variant,
         output,
@@ -202,6 +220,8 @@ def run_pipeline(
     idle_timeout: int = DEFAULT_IDLE_TIMEOUT,
     active_timeout: int = DEFAULT_ACTIVE_TIMEOUT,
     n_dissections: int = DEFAULT_N_DISSECTIONS,
+    statistical_columns: list[str] | None = None,
+    ip_match: str = "lenient",
 ) -> int:
     if idle_timeout <= 0 or active_timeout <= 0 or n_dissections < 0:
         logger.error(
@@ -246,6 +266,7 @@ def run_pipeline(
         logger.error("Ingesta fallida: %s", exc)
         return EXIT_INGEST
 
+    snapshot_horizons = tuple(h for h in horizons if h is not None)
     try:
         if len(pcap_paths) > 1:
             logger.info(
@@ -259,6 +280,7 @@ def run_pipeline(
                 idle_timeout=idle_timeout,
                 active_timeout=active_timeout,
                 n_dissections=n_dissections,
+                horizons=snapshot_horizons,
             )
         else:
             logger.info(
@@ -272,6 +294,7 @@ def run_pipeline(
                 idle_timeout=idle_timeout,
                 active_timeout=active_timeout,
                 n_dissections=n_dissections,
+                horizons=snapshot_horizons,
             )
         if flows.empty:
             logger.error("No se extrajeron flujos del PCAP")
@@ -281,12 +304,10 @@ def run_pipeline(
         logger.error("Extracción fallida: %s", exc)
         return EXIT_EXTRACT
 
-    pcap_for_horizons: Path | list[Path] = pcap_paths if len(pcap_paths) > 1 else pcap_paths[0]
-
     try:
         logger.info("[label] Correlación temporal evento↔flujo...")
-        labeled_full, stats = _prepare_labeled(ingested, flows)
-        trace = evaluate_traceability(labeled_full, ingested.metadata, stats)
+        labeled_full, stats = _prepare_labeled(ingested, flows, ip_match)
+        trace = evaluate_traceability(labeled_full, ingested.metadata, stats, ip_match=ip_match)
         logger.info(
             "  -> attack=%d benign=%d background=%d",
             stats.attack_flows,
@@ -301,6 +322,16 @@ def run_pipeline(
     trace_path = output / "traceability_report.json"
     trace_path.write_text(json.dumps(trace.to_dict(), indent=2), encoding="utf-8")
 
+    # El perfil es descriptivo: si falla, la corrida sigue entregando el dataset.
+    profile_path = output / "dataset_profile.json"
+    profile_path.unlink(missing_ok=True)
+    try:
+        logger.info("[persist] perfilando dataset...")
+        profile = build_profile(drop_snapshots(labeled_full), ingested.metadata, privacy=privacy_mode)
+        profile_path.write_text(json.dumps(profile, indent=2, ensure_ascii=False), encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[persist] no se pudo generar %s: %s", profile_path.name, exc)
+
     try:
         logger.info("[persist] Escribiendo variantes en %s...", output)
         dataset_entries: list[dict[str, Any]] = []
@@ -314,15 +345,22 @@ def run_pipeline(
                 ingested,
                 metadata,
                 output,
-                pcap_for_horizons,
                 horizon,
                 evaluate,
                 privacy_mode,
                 idle_timeout=idle_timeout,
                 active_timeout=active_timeout,
                 n_dissections=n_dissections,
+                statistical_columns=statistical_columns,
             )
             dataset_entries.append(entry)
+
+        if statistical_columns:
+            stat_mode = "custom"
+        elif statistical_analysis:
+            stat_mode = "default"
+        else:
+            stat_mode = "off"
 
         master_manifest = {
             "schema_version": "1.2",
@@ -332,14 +370,20 @@ def run_pipeline(
             "source_pcap": str(ingested.pcap_path),
             "source_pcap_chunks": [str(p) for p in pcap_paths] if len(pcap_paths) > 1 else None,
             "source_metadata": str(metadata),
+            "input_sha256": {p.name: file_sha256(p) for p in [*pcap_paths, metadata]},
+            "software": software_versions(),
             "traceability_report": trace_path.name,
             "datasets": dataset_entries,
             "labeling_stats": stats.to_dict(),
             "traceability_metrics": trace.to_dict(),
             "statistical_analysis": statistical_analysis,
+            "statistical_mode": stat_mode,
+            "statistical_columns": statistical_columns if statistical_columns else None,
             "privacy_mode": privacy_mode,
+            "ip_match": ip_match,
             "include_full_flow": include_full,
             "packet_horizons": horizons,
+            "horizon_method": "nfstream_snapshot" if snapshot_horizons else None,
             "nfstream_timeouts": {
                 "idle_timeout_s": idle_timeout,
                 "active_timeout_s": active_timeout,
@@ -355,6 +399,7 @@ def run_pipeline(
         logger.error("Persistencia fallida: %s", exc)
         return EXIT_PERSIST
 
+    try_build_report(output)
     return EXIT_OK
 
 
@@ -369,12 +414,13 @@ def run_preprocess_ml(
     classes: str,
     scaler: str,
     benchmark: bool,
+    evidence: str = "all",
 ) -> int:
     # Import perezoso: mantiene el resto del CLI usable sin scikit-learn/joblib.
     try:
         from pipeline.benchmark_qa import benchmark_qa
         from pipeline.benchmark_qa import write_report as write_benchmark_report
-        from pipeline.preprocess import preprocess_dataset
+        from pipeline.preprocess import filter_by_evidence, preprocess_dataset
         from pipeline.preprocess import write_outputs as write_ml_outputs
         from pipeline.validate_ml import validate_processed
         from pipeline.validate_ml import write_report as write_validation_report
@@ -396,7 +442,39 @@ def run_preprocess_ml(
         logger.error("El dataset de entrada esta vacio")
         return EXIT_PREPROCESS
 
+    overflow = horizon_violations(flows)
+    if overflow:
+        logger.error(
+            "[preprocess] Dataset de horizonte con datos del flujo completo (%s). Vuelva a ejecutar `run`.",
+            ", ".join(overflow[:4]),
+        )
+        return EXIT_PREPROCESS
+
     try:
+        flows, excluded = filter_by_evidence(flows, evidence)
+    except ValueError as exc:
+        logger.error("[preprocess] %s", exc)
+        return EXIT_PREPROCESS
+    if excluded["unverified_background"]:
+        logger.warning(
+            "[preprocess] excluidos %d flujos sin prueba (candidatos a un evento, no son background fiable)",
+            excluded["unverified_background"],
+        )
+    if excluded["partial_labels"]:
+        logger.warning(
+            "[preprocess] excluidos %d flujos etiquetados sin par comprobado (--evidence verified)",
+            excluded["partial_labels"],
+        )
+    if flows.empty:
+        logger.error("[preprocess] No queda ningun flujo tras filtrar por evidencia")
+        return EXIT_PREPROCESS
+
+    try:
+        logger.info(
+            "[preprocess] entrada=%s filas=%d",
+            input_path.name,
+            len(flows),
+        )
         logger.info(
             "[preprocess] clases=%s split_by=%s test_size=%s stratify=%s scaler=%s seed=%d",
             classes,
@@ -406,6 +484,7 @@ def run_preprocess_ml(
             scaler,
             seed,
         )
+        logger.info("[preprocess] resolviendo target y columnas de features…")
         result = preprocess_dataset(
             flows,
             test_size=test_size,
@@ -415,56 +494,81 @@ def run_preprocess_ml(
             classes=classes,
             scaler=scaler,
             source=str(input_path),
+            benchmark=benchmark,
         )
     except ValueError as exc:
-        logger.error("Preprocesamiento fallido: %s", exc)
+        logger.error("[preprocess] Preprocesamiento fallido: %s", exc)
         return EXIT_PREPROCESS
 
+    result.feature_manifest["evidence_filter"] = {"mode": evidence, "excluded": excluded}
+    sm = result.split_meta
+    logger.info(
+        "[split] train=%d test=%d grupos=%s overlap=%s",
+        len(result.train_processed),
+        len(result.test_processed),
+        sm.get("n_groups", "—"),
+        sm.get("group_overlap", "—"),
+    )
+    for w in sm.get("warnings", []):
+        logger.warning("[split] %s", w)
+
+    logger.info("[preprocess] escribiendo Parquet, joblib y manifiesto…")
     paths = write_ml_outputs(result, output)
     logger.info(
-        "  -> train=%d test=%d features=%d",
+        "[preprocess] train=%d test=%d features_out=%d",
         len(result.train_processed),
         len(result.test_processed),
         len(result.feature_names_out),
     )
-    for w in result.split_meta.get("warnings", []):
-        logger.warning("  [split] %s", w)
 
+    logger.info("[validate] chequeos anti-fuga…")
     report = validate_processed(result.train_processed, result.test_processed, result.feature_manifest)
     report_path = write_validation_report(report, output)
     status = "OK" if report["passed"] else "FALLO"
-    logger.info("  -> validacion anti-fuga: %s (%s)", status, report_path.name)
+    logger.info("[validate] resultado=%s archivo=%s", status, report_path.name)
     for check in report["checks"]:
         if not check["passed"]:
-            logger.warning("  [validate] %s: %s", check["name"], check["detail"])
+            logger.warning("[validate] %s: %s", check["name"], check["detail"])
 
     if benchmark:
-        logger.info("[benchmark] QA de aprendibilidad (modelos ligeros)...")
+        logger.info("[benchmark] QA de aprendibilidad (modelos ligeros)…")
         bench = benchmark_qa(result.train_processed, result.test_processed, seed=seed)
         bench_path = write_benchmark_report(bench, output)
         for name, m in bench["models"].items():
             if "error" in m:
-                logger.warning("  [qa] %s: %s", name, m["error"])
+                logger.warning("[qa] %s: %s", name, m["error"])
             else:
                 logger.info(
-                    "  -> %s: MCC=%.3f BACC=%.3f F1m=%.3f",
+                    "[qa] %s MCC=%.3f BACC=%.3f F1m=%.3f",
                     name,
                     m["mcc"],
                     m["balanced_accuracy"],
                     m["f1_macro"],
                 )
-        logger.info("  -> %s", bench_path.name)
+        logger.info("[benchmark] guardado %s", bench_path.name)
+    else:
+        logger.info("[benchmark] omitido (sin flag benchmark)")
 
     logger.info(
-        "[preprocess] Paquete handoff en %s: %s",
+        "[preprocess] handoff listo en %s → %s",
         output,
         ", ".join(p.name for p in paths.values()),
     )
 
+    try_build_report(output)
     return EXIT_OK if report["passed"] else EXIT_VALIDATION
 
 
-def run_ui() -> int:
+def run_report(directory: Path) -> int:
+    path = build_report(directory)
+    if path is None:
+        logger.error("No hay manifest.json ni feature_manifest.json en %s", directory)
+        return EXIT_USAGE
+    logger.info("[report] %s", path)
+    return EXIT_OK
+
+
+def run_ui(*, locale: str | None = None) -> int:
     try:
         from pipeline.ui.app import run_ui as launch_ui
     except ImportError as exc:
@@ -480,17 +584,7 @@ def run_ui() -> int:
         else:
             print(f"Detalle: {exc}", file=sys.stderr)
         return EXIT_USAGE
-    return launch_ui()
-
-
-def run_convert_metadata(json_path: Path, pcap_path: Path, output: Path) -> int:
-    try:
-        out = convert_upstream_json_to_csv(json_path, pcap_path, output)
-        logger.info("CSV auxiliar generado: %s", out)
-        return EXIT_OK
-    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
-        logger.error("Conversión fallida: %s", exc)
-        return EXIT_CONVERT
+    return launch_ui(locale=locale)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -510,7 +604,7 @@ def main(argv: list[str] | None = None) -> int:
     run_p.add_argument(
         "--metadata",
         required=True,
-        help="Ruta a metadatos JSON (contrato oficial) o CSV (auxiliar)",
+        help="Ruta al JSON de metadatos del orquestador (contrato oficial)",
     )
     run_p.add_argument("--output", required=True, help="Directorio de salida")
     run_p.add_argument("--evaluate", action="store_true", help="Calcular métricas I/O y consultas")
@@ -572,14 +666,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Privacidad en columnas IP de salida: none | pseudonymize | anonymize",
     )
 
-    conv_p = sub.add_parser(
-        "convert-metadata",
-        help="Exportar JSON upstream a CSV auxiliar (no es el contrato principal)",
+    run_p.add_argument(
+        "--ip-match",
+        choices=IP_MATCH_MODES,
+        default="lenient",
+        help=(
+            "Evidencia de IP exigida para etiquetar: lenient basta la IP visible; "
+            "strict exige el par origen-destino declarado"
+        ),
     )
-    conv_p.add_argument("-v", "--verbose", action="store_true", help="Log detallado")
-    conv_p.add_argument("--json", required=True, help="Ruta al JSON de metadatos upstream")
-    conv_p.add_argument("--pcap", required=True, help="Ruta al PCAP asociado")
-    conv_p.add_argument("--output", required=True, help="Ruta de salida .csv")
 
     prep_p = sub.add_parser(
         "preprocess-ml",
@@ -620,14 +715,30 @@ def main(argv: list[str] | None = None) -> int:
         help="Escalador de numericas: robust (default, tolerante a outliers) | standard",
     )
     prep_p.add_argument(
+        "--evidence",
+        choices=("all", "verified"),
+        default="all",
+        help="verified: usar solo etiquetas attack/benign con par origen-destino comprobado",
+    )
+    prep_p.add_argument(
         "--benchmark",
         action="store_true",
         help="Correr benchmark QA (MCC/BACC) para verificar aprendibilidad del dataset",
     )
 
-    sub.add_parser(
+    report_p = sub.add_parser("report", help="Regenerar report.html desde los JSON de una carpeta")
+    report_p.add_argument("-v", "--verbose", action="store_true", help="Log detallado")
+    report_p.add_argument("--dir", required=True, help="Carpeta de salida de run o preprocess-ml")
+
+    ui_p = sub.add_parser(
         "ui",
         help="Consola interactiva (etapas, logs filtrables); misma lógica que run/preprocess-ml",
+    )
+    ui_p.add_argument(
+        "--lang",
+        choices=("es", "en"),
+        default=None,
+        help="Idioma inicial (es|en). Por defecto: PIPELINE_UI_LANG o español",
     )
 
     args = parser.parse_args(argv)
@@ -648,12 +759,7 @@ def main(argv: list[str] | None = None) -> int:
             idle_timeout=args.idle_timeout,
             active_timeout=args.active_timeout,
             n_dissections=args.n_dissections,
-        )
-    if args.command == "convert-metadata":
-        return run_convert_metadata(
-            Path(args.json),
-            Path(args.pcap),
-            Path(args.output),
+            ip_match=args.ip_match,
         )
     if args.command == "preprocess-ml":
         return run_preprocess_ml(
@@ -666,9 +772,12 @@ def main(argv: list[str] | None = None) -> int:
             classes=args.classes,
             scaler=args.scaler,
             benchmark=args.benchmark,
+            evidence=args.evidence,
         )
+    if args.command == "report":
+        return run_report(Path(args.dir))
     if args.command == "ui":
-        return run_ui()
+        return run_ui(locale=getattr(args, "lang", None))
     return EXIT_USAGE
 
 

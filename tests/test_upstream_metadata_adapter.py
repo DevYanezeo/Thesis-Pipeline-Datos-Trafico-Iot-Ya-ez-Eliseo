@@ -1,8 +1,7 @@
 import json
 from pathlib import Path
 
-from pipeline.adapters.upstream_metadata_json import convert_upstream_json_to_csv
-from pipeline.ingest import _read_metadata_csv
+from pipeline.adapters.upstream_metadata_json import json_to_events_dataframe
 
 FIXTURE_JSON = Path(__file__).resolve().parents[1] / "fixtures" / "upstream-run-00" / "metadata.json"
 FIXTURE_PCAP = Path(__file__).resolve().parents[1] / "fixtures" / "upstream-run-00" / "capture.pcap"
@@ -36,31 +35,24 @@ SAMPLE_UPSTREAM_JSON = {
 }
 
 
-def test_convert_upstream_json_to_csv(tmp_path: Path):
-    json_path = tmp_path / "metadata.json"
+def test_json_to_events_dataframe(tmp_path: Path):
     pcap_path = tmp_path / "capture.pcap"
     pcap_path.write_bytes(b"\x00\x01")
-    json_path.write_text(json.dumps(SAMPLE_UPSTREAM_JSON), encoding="utf-8")
 
-    out = tmp_path / "out.csv"
-    convert_upstream_json_to_csv(json_path, pcap_path, out)
+    df = json_to_events_dataframe(SAMPLE_UPSTREAM_JSON, pcap_path)
 
-    assert out.exists()
-    df = _read_metadata_csv(out)
     assert len(df) == 2
     assert set(df["event_kind"]) == {"benign", "attack"}
     assert df.iloc[0]["source_ip"] == "192.168.1.84"
 
 
-def test_convert_real_fixture_if_present(tmp_path: Path):
+def test_real_fixture_parses_if_present(tmp_path: Path):
     if not FIXTURE_JSON.exists():
         return
     pcap = FIXTURE_PCAP if FIXTURE_PCAP.exists() else tmp_path / "capture.pcap"
     if not pcap.exists():
         pcap.write_bytes(b"\x00\x01")
-    out = tmp_path / "converted.csv"
-    convert_upstream_json_to_csv(FIXTURE_JSON, pcap, out)
-    df = _read_metadata_csv(out)
+    df = json_to_events_dataframe(json.loads(FIXTURE_JSON.read_text(encoding="utf-8")), pcap)
     assert len(df) >= 1
 
 

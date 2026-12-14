@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -22,7 +23,6 @@ PREPROCESS_STAGES: tuple[str, ...] = (
     "qa",
     "pipeline",
 )
-CONVERT_STAGES: tuple[str, ...] = ("pipeline",)
 
 StageStatus = Literal["pending", "running", "done", "error"]
 
@@ -187,8 +187,13 @@ class StageTracker:
     def __init__(self, stage_order: Sequence[str]) -> None:
         self._order = tuple(stage_order)
         self._status: dict[str, StageStatus] = {s: "pending" for s in self._order}
+        self._furthest_idx = 0
+        self._t0 = time.monotonic()
+        self._started: dict[str, float] = {}
+        self._ended: dict[str, float] = {}
         if self._order:
             self._status[self._order[0]] = "running"
+            self._started[self._order[0]] = self._t0
 
     @property
     def order(self) -> tuple[str, ...]:
@@ -200,26 +205,82 @@ class StageTracker:
     def statuses(self) -> dict[str, StageStatus]:
         return dict(self._status)
 
+    def _resolve_stage(self, stage: str) -> str | None:
+        # "pipeline" es la etiqueta por defecto de líneas sin ``[etapa]``: no son un
+        # avance a la última etapa, sino continuación de la que está corriendo.
+        # Si no, un log suelto marcaba Label/Persist como terminadas antes de tiempo.
+        if stage != "pipeline":
+            return stage if stage in self._status else None
+        if not self._order:
+            return None
+        for name in self._order:
+            if self._status.get(name) == "running":
+                return name
+        for name in self._order:
+            if self._status.get(name) == "pending":
+                return name
+        return self._order[-1]
+
+    def _stamp_start(self, stage: str) -> None:
+        if stage not in self._started:
+            self._started[stage] = time.monotonic()
+
+    def _stamp_end(self, stage: str) -> None:
+        if stage not in self._ended and stage in self._started:
+            self._ended[stage] = time.monotonic()
+
+    def elapsed_seconds(self, stage: str, *, now: float | None = None) -> float | None:
+        if stage not in self._started:
+            return None
+        now = now if now is not None else time.monotonic()
+        if stage in self._ended:
+            return max(0.0, self._ended[stage] - self._started[stage])
+        return max(0.0, now - self._started[stage])
+
+    def total_elapsed(self, *, now: float | None = None) -> float:
+        now = now if now is not None else time.monotonic()
+        return max(0.0, now - self._t0)
+
     def observe(self, line: LogLine) -> None:
-        stage = line.stage
-        if stage not in self._status:
+        stage = self._resolve_stage(line.stage)
+        if stage is None:
             return
-        if line.level == UiLogLevel.ERROR and stage in self._status:
+        if line.level == UiLogLevel.ERROR:
             self._status[stage] = "error"
             return
-        idx = self._order.index(stage) if stage in self._order else -1
-        if idx < 0:
-            return
+        idx = self._order.index(stage)
+        # No retroceder el índice (p. ej. un [preprocess] final tras [validate]).
+        idx = max(idx, self._furthest_idx)
+        self._furthest_idx = idx
         self._status[stage] = "running"
+        self._stamp_start(stage)
         for i in range(idx):
             prev = self._order[i]
             if self._status.get(prev) not in ("error",):
+                if self._status.get(prev) == "running":
+                    self._stamp_end(prev)
                 self._status[prev] = "done"
 
     def mark_complete(self, *, error_stage: str | None = None) -> None:
         if error_stage and error_stage in self._status:
-            self._status[error_stage] = "error"
+            err_idx = self._order.index(error_stage)
+            for i, name in enumerate(self._order):
+                if i < err_idx and self._status.get(name) != "error":
+                    self._stamp_end(name)
+                    self._status[name] = "done"
+                elif i == err_idx:
+                    self._stamp_end(name)
+                    self._status[name] = "error"
+                elif self._status.get(name) != "error":
+                    self._stamp_end(name)
+                    self._status[name] = "done"
+            self._furthest_idx = max(self._furthest_idx, err_idx)
             return
         for stage in self._order:
             if self._status.get(stage) != "error":
+                self._stamp_end(stage)
                 self._status[stage] = "done"
+        self._furthest_idx = len(self._order) - 1
+
+    def finished_success(self) -> bool:
+        return all(self._status.get(s) == "done" for s in self._order)

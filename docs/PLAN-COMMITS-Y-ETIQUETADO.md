@@ -16,8 +16,8 @@ Las ramas están encadenadas y se integran en este orden:
 
 - [x] Aprobar el push de `develop` y las tres ramas (el repositorio es público).
 - [x] Aprobar merge 1, 2 y 3 hacia `develop`, con `--no-ff`.
-- [ ] Crear `release/1.1.0`, actualizar la versión en `pyproject.toml` y correr las pruebas.
-- [ ] Aprobar el merge a `main`, crear el tag `v1.1.0` y devolver el release a `develop`.
+- [x] Crear `release/1.1.0`, actualizar la versión en `pyproject.toml` y correr las pruebas.
+- [x] Aprobar el merge a `main`, crear el tag `v1.1.0` y devolver el release a `develop`.
 
 Desde ahí, cada cambio sale de `develop` en una rama propia.
 

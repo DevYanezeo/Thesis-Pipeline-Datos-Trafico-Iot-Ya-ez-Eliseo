@@ -14,8 +14,8 @@ Las ramas están encadenadas y se integran en este orden:
 | 2 | `feature/tui-retro` | Consola TUI (depende de la 1) |
 | 3 | `docs/decisiones-y-plan` | README, guías, decisiones y este plan |
 
-- [ ] Aprobar el push de `develop` y las tres ramas (el repositorio es público).
-- [ ] Aprobar merge 1, 2 y 3 hacia `develop`, con `--no-ff`.
+- [x] Aprobar el push de `develop` y las tres ramas (el repositorio es público).
+- [x] Aprobar merge 1, 2 y 3 hacia `develop`, con `--no-ff`.
 - [ ] Crear `release/1.1.0`, actualizar la versión en `pyproject.toml` y correr las pruebas.
 - [ ] Aprobar el merge a `main`, crear el tag `v1.1.0` y devolver el release a `develop`.
 

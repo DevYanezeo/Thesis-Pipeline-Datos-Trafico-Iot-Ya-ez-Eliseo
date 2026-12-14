@@ -204,7 +204,7 @@ Ejemplos de salida: `flows_full.parquet`, `flows_n10.parquet` (o columna `packet
 | Fase ML | Documento pruebas + dataset martes; split 70/30 u 80/20 justificado | Eliseo | Antes martes |
 | Anonimización | Privacidad + anti-sesgo; antes de entregar a seminaristas | Eliseo | Antes martes |
 | ISO 25010 | Cap. 4 ampliado con atributos calidad software | Eliseo | Tesis |
-| Versión pipeline | `pipeline_version` en manifest | Eliseo | En código 1.0.0 |
+| Versión pipeline | `pipeline_version` en manifest | Eliseo | En código 1.1.0 |
 | Caracterización v1 | Congelar esquema NFStream antes de seminaristas | Eliseo + Iturbe | Martes |
 
 **Guía operativa ML:** `docs/GUIA-PRUEBAS-ML.md`

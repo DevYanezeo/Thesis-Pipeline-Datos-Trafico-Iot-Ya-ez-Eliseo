@@ -1,21 +1,37 @@
+import json
 from pathlib import Path
 
 import pytest
 
 from pipeline.ingest import ingest
 
-SAMPLE_CSV = Path(__file__).resolve().parents[1] / "sample_data" / "EXP-DEMO-001-run01.csv"
+FIXTURE_JSON = Path(__file__).resolve().parents[1] / "fixtures" / "upstream-run-00" / "metadata.json"
 
 
-def test_ingest_demo_csv_columns():
+def _pcap(tmp_path: Path) -> Path:
+    p = tmp_path / "capture.pcap"
+    p.write_bytes(b"\x00\x01")
+    return p
+
+
+def test_ingest_json_columns(tmp_path: Path):
+    result = ingest(_pcap(tmp_path), FIXTURE_JSON)
+
+    assert result.metadata_format == "json"
+    assert len(result.metadata) >= 1
+    assert "_ts_parsed" in result.metadata.columns
+    assert result.metadata["event_kind"].isin(["attack", "benign"]).all()
+
+
+def test_ingest_rejects_csv_metadata(tmp_path: Path):
+    """El contrato oficial es PCAP + JSON: un CSV de metadatos se rechaza."""
+    csv_path = tmp_path / "events.csv"
+    csv_path.write_text("absolute_timestamp,event_kind\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="no se acepta CSV"):
+        ingest(_pcap(tmp_path), csv_path)
+
+
+def test_ingest_missing_pcap_raises():
     with pytest.raises(FileNotFoundError):
-        ingest("/nonexistent.pcap", SAMPLE_CSV)
-
-    # Sin PCAP real: solo validar que el CSV parsea si existiera PCAP
-    assert SAMPLE_CSV.exists()
-    from pipeline.ingest import _read_metadata_csv
-
-    df = _read_metadata_csv(SAMPLE_CSV)
-    assert len(df) == 3
-    assert "_ts_parsed" in df.columns
-    assert df["event_kind"].isin(["attack", "benign"]).all()
+        ingest("/nonexistent.pcap", FIXTURE_JSON)

@@ -1,13 +1,20 @@
 """Métricas formales de calidad del ground truth evento-flujo."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 from typing import Any
 
 import pandas as pd
 
-from pipeline.label import LabelingStats, _ip_matches, _overlaps
+from pipeline.label import (
+    EVIDENCE_PAIR,
+    LabelingStats,
+    _ip_matches,
+    _overlaps,
+    annotate_ip_requirements,
+    evidence_level,
+)
 
 
 @dataclass
@@ -22,6 +29,7 @@ class TraceabilityMetrics:
     ambiguous_overlap_count: int
     ambiguous_overlap_pct: float
     label_conflict_count: int
+    event_ip_status: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -36,7 +44,9 @@ def _event_window(event: pd.Series) -> tuple:
     return start, end
 
 
-def _matching_events_for_flow(flow: pd.Series, events: pd.DataFrame) -> list[pd.Series]:
+def _matching_events_for_flow(
+    flow: pd.Series, events: pd.DataFrame, ip_match: str = "lenient"
+) -> list[pd.Series]:
     f_start = flow.get("bidirectional_first_seen_ms")
     f_end = flow.get("bidirectional_last_seen_ms", f_start)
     if f_start is None or pd.isna(f_start):
@@ -52,11 +62,15 @@ def _matching_events_for_flow(flow: pd.Series, events: pd.DataFrame) -> list[pd.
             continue
         if not _ip_matches(flow, event):
             continue
+        if ip_match == "strict" and evidence_level(flow, event) != EVIDENCE_PAIR:
+            continue
         matched.append(event)
     return matched
 
 
-def _count_ambiguous_and_conflicts(flows: pd.DataFrame, metadata: pd.DataFrame) -> tuple[int, int]:
+def _count_ambiguous_and_conflicts(
+    flows: pd.DataFrame, metadata: pd.DataFrame, ip_match: str = "lenient"
+) -> tuple[int, int]:
     events = metadata[metadata["event_kind"].isin(["attack", "benign"])].copy()
     if flows.empty or events.empty:
         return 0, 0
@@ -64,7 +78,7 @@ def _count_ambiguous_and_conflicts(flows: pd.DataFrame, metadata: pd.DataFrame) 
     ambiguous = 0
     conflicts = 0
     for _, flow in flows.iterrows():
-        matched = _matching_events_for_flow(flow, events)
+        matched = _matching_events_for_flow(flow, events, ip_match)
         if len(matched) > 1:
             ambiguous += 1
             kinds = {str(m.get("event_kind", "")) for m in matched}
@@ -93,11 +107,32 @@ def _orphan_events(flows: pd.DataFrame, metadata: pd.DataFrame) -> int:
     return orphan
 
 
+def _event_ip_status(events: pd.DataFrame) -> list[dict[str, Any]]:
+    """Por evento: que regla de IP se aplico y que IP declarada no aparece en la captura."""
+    if "ip_status" not in events.columns:
+        return []
+    rows: list[dict[str, Any]] = []
+    for _, event in events.iterrows():
+        rows.append({
+            "event_id": str(event.get("event_id", "")),
+            "action": str(event.get("action", "")),
+            "source_ip": str(event.get("source_ip", "") or ""),
+            "target_ip": str(event.get("target_ip", "") or ""),
+            "ip_status": str(event.get("ip_status", "")),
+            "missing_ips": list(event.get("ip_missing") or ()),
+        })
+    return rows
+
+
 def evaluate_traceability(
     flows: pd.DataFrame,
     metadata: pd.DataFrame,
     labeling_stats: LabelingStats,
+    *,
+    ip_match: str = "lenient",
 ) -> TraceabilityMetrics:
+    # Misma decision de IP por evento que uso el etiquetado (depende de la captura entera).
+    metadata = annotate_ip_requirements(metadata, flows)
     events = metadata[metadata["event_kind"].isin(["attack", "benign"])]
     total_events = len(events)
     total_flows = labeling_stats.total_flows
@@ -124,7 +159,7 @@ def evaluate_traceability(
         round(100.0 * attack_with_event / len(attack_flows), 2) if len(attack_flows) else 0.0
     )
 
-    ambiguous, conflicts = _count_ambiguous_and_conflicts(flows, metadata)
+    ambiguous, conflicts = _count_ambiguous_and_conflicts(flows, metadata, ip_match)
     ambiguous_pct = round(100.0 * ambiguous / total_flows, 4) if total_flows else 0.0
 
     return TraceabilityMetrics(
@@ -138,4 +173,5 @@ def evaluate_traceability(
         ambiguous_overlap_count=ambiguous,
         ambiguous_overlap_pct=ambiguous_pct,
         label_conflict_count=conflicts,
+        event_ip_status=_event_ip_status(events),
     )

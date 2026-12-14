@@ -17,7 +17,10 @@ import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
+    average_precision_score,
     balanced_accuracy_score,
+    confusion_matrix,
+    precision_recall_fscore_support,
     f1_score,
     matthews_corrcoef,
     roc_auc_score,
@@ -61,9 +64,34 @@ def _evaluate_model(model, x_train, y_train, x_test, y_test) -> dict:
         "f1_macro": float(f1_score(y_test, y_pred, average="macro", zero_division=0)),
         "roc_auc": None,
     }
+    labels = sorted(set(y_train) | set(y_test))
+    precision, recall, f1, support = precision_recall_fscore_support(
+        y_test, y_pred, labels=labels, zero_division=0
+    )
+    metrics["per_class"] = {
+        label: {
+            "precision": float(precision[i]),
+            "recall": float(recall[i]),
+            "f1": float(f1[i]),
+            "support": int(support[i]),
+        }
+        for i, label in enumerate(labels)
+    }
+    metrics["confusion_matrix"] = {
+        "labels": labels,
+        "rows_true_cols_pred": confusion_matrix(y_test, y_pred, labels=labels).tolist(),
+    }
     if hasattr(model, "predict_proba"):
         proba = model.predict_proba(x_test)
         metrics["roc_auc"] = _roc_auc(y_test, proba, list(model.classes_))
+        # PR-AUC por clase (contra el resto): solo si la clase aparece en test.
+        for i, label in enumerate(model.classes_):
+            truth = np.asarray(y_test) == label
+            if truth.any():
+                metrics["per_class"][label]["pr_auc"] = float(average_precision_score(truth, proba[:, i]))
+    if hasattr(model, "feature_importances_"):
+        ranked = sorted(zip(x_train.columns, model.feature_importances_), key=lambda p: -p[1])[:15]
+        metrics["top_features"] = [{"feature": str(n), "importance": float(v)} for n, v in ranked]
     return metrics
 
 

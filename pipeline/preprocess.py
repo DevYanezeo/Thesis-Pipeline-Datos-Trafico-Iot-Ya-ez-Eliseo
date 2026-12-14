@@ -13,6 +13,7 @@ Produce el paquete que consume el tesista de IDS:
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,6 +34,8 @@ from pipeline.dataset_spec import (
     spec_summary,
 )
 from pipeline.split import split_dataset
+
+logger = logging.getLogger(__name__)
 
 try:
     import polars as pl
@@ -101,6 +104,25 @@ def _to_frame(matrix, columns: list[str], target: pd.Series) -> pd.DataFrame:
     return df
 
 
+def filter_by_evidence(df: pd.DataFrame, mode: str = "all") -> tuple[pd.DataFrame, dict[str, int]]:
+    """Quita flujos cuya etiqueta no se puede defender, segun ``label_evidence``.
+
+    Los ``background`` que coinciden en parte con un evento (``--ip-match strict``) se
+    excluyen siempre: usarlos como trafico normal ensenaria a ignorar posibles ataques.
+    Con ``verified`` se excluyen ademas los attack/benign sin par comprobado.
+    """
+    excluded = {"unverified_background": 0, "partial_labels": 0}
+    if "label_evidence" not in df.columns:
+        if mode == "verified":
+            raise ValueError("El Parquet no tiene label_evidence; vuelva a ejecutar `run`")
+        return df, excluded
+    background = df[LABEL_COL] == "background"
+    unverified = background & (df["label_evidence"] != "none")
+    partial = ~background & (df["label_evidence"] != "pair") if mode == "verified" else background & False
+    excluded = {"unverified_background": int(unverified.sum()), "partial_labels": int(partial.sum())}
+    return df[~(unverified | partial)].reset_index(drop=True), excluded
+
+
 def preprocess_dataset(
     df: pd.DataFrame,
     *,
@@ -111,6 +133,7 @@ def preprocess_dataset(
     classes: str = "three-class",
     scaler: str = "robust",
     source: str | None = None,
+    benchmark: bool = False,
 ) -> PreprocessResult:
     """Orquesta target -> split (sin fuga) -> fit-solo-train -> transform test."""
     if scaler not in SCALERS:
@@ -118,6 +141,12 @@ def preprocess_dataset(
 
     filtered, y, class_names = resolve_target(df, classes)
     numerical, categorical = resolve_feature_columns(filtered)
+    logger.info(
+        "[split] partición split_by=%s test_size=%s estratificar=%s",
+        split_by,
+        test_size,
+        stratify,
+    )
 
     train_df, test_df, split_meta = split_dataset(
         filtered,
@@ -133,6 +162,12 @@ def preprocess_dataset(
     _, y_train, _ = resolve_target(train_df, classes)
     _, y_test, _ = resolve_target(test_df, classes)
 
+    logger.info(
+        "[preprocess] fit ColumnTransformer (num=%d cat=%d scaler=%s)",
+        len(numerical),
+        len(categorical),
+        scaler,
+    )
     ct = build_preprocessor(numerical, categorical, scaler=scaler)
     x_train = ct.fit_transform(train_df)   # <-- fit SOLO en train
     x_test = ct.transform(test_df)          # <-- test solo transform
@@ -153,6 +188,15 @@ def preprocess_dataset(
         "schema": spec_summary(numerical, categorical),
         "feature_names_out": feature_names_out,
         "n_features_out": len(feature_names_out),
+        "handoff_params": {
+            "test_size": test_size,
+            "seed": seed,
+            "split_by": split_by,
+            "stratify": stratify,
+            "classes": classes,
+            "scaler": scaler,
+            "benchmark": benchmark,
+        },
     }
 
     return PreprocessResult(

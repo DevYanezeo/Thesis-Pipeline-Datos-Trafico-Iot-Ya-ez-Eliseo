@@ -168,3 +168,117 @@ def test_stats_counts_are_consistent():
     assert stats.benign_flows == 1
     assert stats.background_flows == 1
     assert stats.labeled_flows == 2
+
+
+def test_attacker_unrelated_traffic_is_background():
+    """Trafico del host atacante hacia terceros durante el ataque NO es attack.
+
+    Regresion: antes bastaba que src O dst coincidiera con una IP del evento.
+    """
+    metadata = pd.DataFrame([_event(duration_s=60.0)])
+    flows = pd.DataFrame([
+        _flow(src_ip="10.0.0.1", dst_ip="10.0.0.2"),       # par del evento -> attack
+        _flow(src_ip="10.0.0.2", dst_ip="10.0.0.1"),       # sentido inverso -> attack
+        _flow(src_ip="10.0.0.1", dst_ip="104.18.41.9"),    # atacante -> tercero
+        _flow(src_ip="93.184.216.34", dst_ip="10.0.0.2"),  # tercero -> victima
+        _flow(src_ip="10.0.0.1", dst_ip="224.0.0.251"),    # mDNS del atacante
+    ])
+
+    labels = label_flows(flows, metadata, capture_started_at=None)["flow_label"].tolist()
+
+    assert labels == ["attack", "attack", "background", "background", "background"]
+
+
+def test_event_with_single_ip_matches_either_endpoint():
+    """Evento con una sola IP declarada: basta que el flujo la toque."""
+    metadata = pd.DataFrame([_event(source_ip="10.0.0.1", target_ip="")])
+    flows = pd.DataFrame([
+        _flow(src_ip="10.0.0.1", dst_ip="8.8.8.8"),
+        _flow(src_ip="8.8.8.8", dst_ip="10.0.0.1"),
+        _flow(src_ip="8.8.8.8", dst_ip="1.1.1.1"),
+    ])
+
+    labels = label_flows(flows, metadata, capture_started_at=None)["flow_label"].tolist()
+
+    assert labels == ["attack", "attack", "background"]
+
+
+# --- Coincidencia de IP decidida por evento segun la captura entera -------------------------
+
+
+def test_partial_visibility_labels_by_the_visible_ip():
+    """Evento declara dos IP pero una no aparece en la captura: se exige la que si aparece.
+
+    Caso real del piloto: el orquestador anota 172.19.103.156 (otra interfaz/NAT) y la
+    captura solo muestra a la victima.
+    """
+    metadata = pd.DataFrame([_event(source_ip="172.19.0.9", target_ip="10.0.0.2")])
+    flows = pd.DataFrame([
+        _flow(src_ip="10.0.0.50", dst_ip="10.0.0.2"),   # toca la victima
+        _flow(src_ip="10.0.0.2", dst_ip="10.0.0.51"),   # victima como origen
+        _flow(src_ip="10.0.0.60", dst_ip="10.0.0.61"),  # no la toca
+    ])
+
+    labels = label_flows(flows, metadata, capture_started_at=None)["flow_label"].tolist()
+
+    assert labels == ["attack", "attack", "background"]
+
+
+def test_no_declared_ip_visible_leaves_event_without_flows():
+    """Si ninguna IP declarada aparece en la captura, el evento no etiqueta nada."""
+    metadata = pd.DataFrame([_event(source_ip="172.19.0.9", target_ip="172.19.0.10")])
+    flows = pd.DataFrame([_flow(src_ip="10.0.0.1", dst_ip="10.0.0.2")])
+
+    labeled = label_flows(flows, metadata, capture_started_at=None)
+
+    assert labeled.iloc[0]["flow_label"] == "background"
+
+
+def test_both_visible_but_never_together_labels_nothing():
+    """Las dos IP aparecen en la captura pero nunca juntas en un flujo: se exige el par."""
+    metadata = pd.DataFrame([_event(source_ip="10.0.0.1", target_ip="10.0.0.2")])
+    flows = pd.DataFrame([
+        _flow(src_ip="10.0.0.1", dst_ip="8.8.8.8"),
+        _flow(src_ip="9.9.9.9", dst_ip="10.0.0.2"),
+    ])
+
+    labels = label_flows(flows, metadata, capture_started_at=None)["flow_label"].tolist()
+
+    assert labels == ["background", "background"]
+
+
+def test_visibility_is_decided_per_event():
+    """Cada evento decide por su cuenta: uno por par exacto y otro por IP visible."""
+    metadata = pd.DataFrame([
+        _event(event_id="a", source_ip="10.0.0.1", target_ip="10.0.0.2"),
+        _event(event_id="b", source_ip="172.19.0.9", target_ip="10.0.0.7"),
+    ])
+    flows = pd.DataFrame([
+        _flow(src_ip="10.0.0.1", dst_ip="10.0.0.2"),    # par del evento a
+        _flow(src_ip="10.0.0.1", dst_ip="8.8.8.8"),     # tercero: no hereda de a
+        _flow(src_ip="10.0.0.5", dst_ip="10.0.0.7"),    # victima del evento b
+    ])
+
+    out = label_flows(flows, metadata, capture_started_at=None)
+
+    assert out["event_id"].tolist() == ["a", "", "b"]
+
+
+def test_annotation_reports_status_and_missing_ip():
+    from pipeline.label import annotate_ip_requirements
+
+    events = pd.DataFrame([
+        _event(event_id="both", source_ip="10.0.0.1", target_ip="10.0.0.2"),
+        _event(event_id="part", source_ip="172.19.0.9", target_ip="10.0.0.2"),
+        _event(event_id="none", source_ip="172.19.0.9", target_ip="172.19.0.10"),
+        _event(event_id="free", source_ip="", target_ip=""),
+    ])
+    flows = pd.DataFrame([_flow(src_ip="10.0.0.1", dst_ip="10.0.0.2")])
+
+    ann = annotate_ip_requirements(events, flows).set_index("event_id")
+
+    assert ann.loc["both", "ip_status"] == "both_visible"
+    assert ann.loc["part", "ip_status"] == "partial_visible"
+    assert ann.loc["part", "ip_missing"] == ("172.19.0.9",)
+    assert ann.loc["none", "ip_status"] == "none_visible"
+    assert ann.loc["free", "ip_status"] == "no_ips"

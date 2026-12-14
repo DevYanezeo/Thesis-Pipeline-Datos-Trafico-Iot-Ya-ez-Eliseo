@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from pipeline.early_packets import apply_early_packet_stats, apply_full_flow_metadata
+from pipeline.early_packets import apply_full_flow_metadata
 from pipeline.flow_ids import assign_flow_ids
 
 logger = logging.getLogger(__name__)
@@ -49,8 +49,15 @@ def _extract_nfstream(
     idle_timeout: int = DEFAULT_IDLE_TIMEOUT,
     active_timeout: int = DEFAULT_ACTIVE_TIMEOUT,
     n_dissections: int = DEFAULT_N_DISSECTIONS,
+    horizons: tuple[int, ...] = (),
 ) -> pd.DataFrame:
     from nfstream import NFStreamer
+
+    plugins = None
+    if horizons:
+        from pipeline.horizon import HorizonSnapshot
+
+        plugins = HorizonSnapshot(horizons)
 
     streamer = NFStreamer(
         source=str(pcap_path),
@@ -58,6 +65,7 @@ def _extract_nfstream(
         n_dissections=n_dissections,
         idle_timeout=idle_timeout,
         active_timeout=active_timeout,
+        udps=plugins,
     )
 
     # `to_pandas()` conserva el esquema estadistico completo de NFStream (~60 columnas:
@@ -74,21 +82,6 @@ def _extract_nfstream(
     return _normalize_timestamps_ms(df)
 
 
-def apply_packet_horizon(
-    flows: pd.DataFrame,
-    pcap_path: Path,
-    packet_horizon: int | None,
-) -> pd.DataFrame:
-    """Aplica horizonte de paquetes: metadatos y, si N>0, stats desde primeros N paquetes."""
-    if flows.empty:
-        return flows
-
-    df = assign_flow_ids(flows)
-    if packet_horizon is None or packet_horizon <= 0:
-        return apply_full_flow_metadata(df)
-    return apply_early_packet_stats(df, pcap_path, packet_horizon)
-
-
 def _run_nfstream_or_raise(
     pcap_path: Path,
     *,
@@ -96,7 +89,9 @@ def _run_nfstream_or_raise(
     idle_timeout: int = DEFAULT_IDLE_TIMEOUT,
     active_timeout: int = DEFAULT_ACTIVE_TIMEOUT,
     n_dissections: int = DEFAULT_N_DISSECTIONS,
+    horizons: tuple[int, ...] = (),
 ) -> pd.DataFrame:
+    logger.info("[extract] NFStream leyendo %s…", pcap_path.name)
     try:
         return _extract_nfstream(
             pcap_path,
@@ -104,6 +99,7 @@ def _run_nfstream_or_raise(
             idle_timeout=idle_timeout,
             active_timeout=active_timeout,
             n_dissections=n_dissections,
+            horizons=horizons,
         )
     except ImportError as exc:
         raise RuntimeError(
@@ -122,19 +118,31 @@ def extract_flows(
     idle_timeout: int = DEFAULT_IDLE_TIMEOUT,
     active_timeout: int = DEFAULT_ACTIVE_TIMEOUT,
     n_dissections: int = DEFAULT_N_DISSECTIONS,
+    horizons: tuple[int, ...] = (),
 ) -> pd.DataFrame:
+    """Flujos de un PCAP.
+
+    ``horizons`` deja columnas ``udps.hN_*`` para derivar luego cada variante;
+    ``packet_horizon`` devuelve directamente esa variante.
+    """
     df = _run_nfstream_or_raise(
         pcap_path,
         statistical_analysis=statistical_analysis,
         idle_timeout=idle_timeout,
         active_timeout=active_timeout,
         n_dissections=n_dissections,
+        horizons=(packet_horizon,) if packet_horizon else horizons,
     )
     if df.empty:
         logger.warning("NFStream no produjo flujos para %s", pcap_path.name)
-    else:
-        logger.info("Extracción NFStream: %d flujos", len(df))
-    return apply_packet_horizon(df, pcap_path, packet_horizon)
+        return df
+    logger.info("Extracción NFStream: %d flujos", len(df))
+    df = assign_flow_ids(df)
+    if packet_horizon:
+        from pipeline.horizon import apply_horizon
+
+        return apply_horizon(df, packet_horizon)
+    return df if horizons else apply_full_flow_metadata(df)
 
 
 def extract_flows_from_pcaps(
@@ -144,6 +152,7 @@ def extract_flows_from_pcaps(
     idle_timeout: int = DEFAULT_IDLE_TIMEOUT,
     active_timeout: int = DEFAULT_ACTIVE_TIMEOUT,
     n_dissections: int = DEFAULT_N_DISSECTIONS,
+    horizons: tuple[int, ...] = (),
 ) -> pd.DataFrame:
     """Extrae y concatena flujos de varios PCAPs (chunks upstream) en orden temporal."""
     if not pcap_paths:
@@ -158,6 +167,7 @@ def extract_flows_from_pcaps(
             idle_timeout=idle_timeout,
             active_timeout=active_timeout,
             n_dissections=n_dissections,
+            horizons=horizons,
         )
         if not df.empty:
             frames.append(df)

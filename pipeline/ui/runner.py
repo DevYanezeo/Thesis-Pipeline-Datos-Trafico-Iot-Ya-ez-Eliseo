@@ -17,6 +17,11 @@ from pipeline.ui.logs import LogBuffer
 def run_full_pipeline(buffer: LogBuffer, *, verbose: bool = False, **opts: Any) -> int:
     handler, prev = attach_pipeline_logging(buffer, verbose=verbose)
     try:
+        stat_mode = str(opts.get("statistical_mode", "default"))
+        stat_analysis = stat_mode != "off" and bool(opts.get("statistical_analysis", True))
+        stat_cols = opts.get("statistical_columns")
+        if stat_mode != "custom":
+            stat_cols = None
         return cli.run_pipeline(
             Path(opts["pcap"]) if opts.get("pcap") else None,
             Path(opts["metadata"]),
@@ -25,8 +30,10 @@ def run_full_pipeline(buffer: LogBuffer, *, verbose: bool = False, **opts: Any) 
             opts.get("packet_horizon"),
             opts.get("packet_horizons"),
             include_full=bool(opts.get("include_full")),
-            statistical_analysis=bool(opts.get("statistical_analysis", True)),
+            statistical_analysis=stat_analysis,
+            statistical_columns=stat_cols,
             privacy_mode=opts.get("privacy_mode", "none"),
+            ip_match=str(opts.get("ip_match", "lenient")),
             artifact_pcap_dir=Path(opts["artifact_pcap_dir"]) if opts.get("artifact_pcap_dir") else None,
             idle_timeout=int(opts.get("idle_timeout", DEFAULT_IDLE_TIMEOUT)),
             active_timeout=int(opts.get("active_timeout", DEFAULT_ACTIVE_TIMEOUT)),
@@ -49,18 +56,7 @@ def run_preprocess(buffer: LogBuffer, *, verbose: bool = False, **opts: Any) -> 
             classes=str(opts.get("classes", "three-class")),
             scaler=str(opts.get("scaler", "robust")),
             benchmark=bool(opts.get("benchmark")),
-        )
-    finally:
-        detach_pipeline_logging(handler, prev)
-
-
-def run_convert(buffer: LogBuffer, *, verbose: bool = False, **opts: Any) -> int:
-    handler, prev = attach_pipeline_logging(buffer, verbose=verbose)
-    try:
-        return cli.run_convert_metadata(
-            Path(opts["json"]),
-            Path(opts["pcap"]),
-            Path(opts["output"]),
+            evidence=str(opts.get("evidence", "all")),
         )
     finally:
         detach_pipeline_logging(handler, prev)
@@ -71,6 +67,7 @@ def list_output_artifacts(output_dir: Path) -> list[str]:
     if not output_dir.is_dir():
         return []
     patterns = (
+        "report.html",
         "manifest.json",
         "traceability_report.json",
         "flows.parquet",
@@ -89,4 +86,5 @@ def list_output_artifacts(output_dir: Path) -> list[str]:
         n = name.name
         if n in patterns or n.startswith("flows_n") or n.startswith("io_metrics"):
             found.append(n)
-    return found
+    # La barra de estado recorta la lista: el reporte legible va primero.
+    return sorted(found, key=lambda n: n != "report.html")

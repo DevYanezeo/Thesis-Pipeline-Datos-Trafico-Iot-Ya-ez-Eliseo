@@ -14,7 +14,7 @@ El contrato oficial entre la capa de orquestación y el pipeline downstream es:
 
 > **PCAP + JSON de eventos del orquestador**
 
-El CSV puede existir como **representación auxiliar, temporal o exportable**, pero **no** como fuente primaria de trazabilidad.
+El pipeline **no acepta CSV como metadato de entrada**: `--metadata` exige el `.json` del orquestador. El único CSV que genera el pipeline es de salida (`flows_baseline.csv`), solo para comparar I/O contra Parquet.
 
 ---
 
@@ -24,7 +24,6 @@ El CSV puede existir como **representación auxiliar, temporal o exportable**, p
 |-----------|-----------|------------|-------------|
 | `capture.pcap` | Testbed / captura upstream | Pipeline (NFStream) | Sí |
 | `events.json` | Orquestador | Pipeline (ingesta + etiquetado) | Sí |
-| `events.csv` | Derivado (export interno) | Solo benchmark / depuración | No |
 
 ---
 
@@ -205,7 +204,7 @@ Ejemplos de salida: `flows_full.parquet`, `flows_n10.parquet` (o columna `packet
 | Fase ML | Documento pruebas + dataset martes; split 70/30 u 80/20 justificado | Eliseo | Antes martes |
 | Anonimización | Privacidad + anti-sesgo; antes de entregar a seminaristas | Eliseo | Antes martes |
 | ISO 25010 | Cap. 4 ampliado con atributos calidad software | Eliseo | Tesis |
-| Versión pipeline | `pipeline_version` en manifest | Eliseo | En código 1.0.0 |
+| Versión pipeline | `pipeline_version` en manifest | Eliseo | En código 1.1.0 |
 | Caracterización v1 | Congelar esquema NFStream antes de seminaristas | Eliseo + Iturbe | Martes |
 
 **Guía operativa ML:** `docs/GUIA-PRUEBAS-ML.md`
